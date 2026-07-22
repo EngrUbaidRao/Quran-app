@@ -8,14 +8,14 @@ st.set_page_config("Hidayah App", page_icon="🌙")
 st.title("🌙 Hidayah App")
 
 # Tabs
-tab1, tab2, tab3 = st.tabs(["Qur'an", "Hadith", "Prayer"])
+tab1, tab2, tab3 = st.tabs(["Quran", "Hadith", "Prayer"])
 
 # ------------------------- QURAN -------------------------
 with tab1:
     st.header("📖 Qur'an Section")
 
     surah_num = st.number_input("Enter Surah Number (1-114)", min_value=1, max_value=114, value=1)
-    lang = st.radio("Select Translation", ["en", "ur"], horizontal=True)
+    lang = st.radio("Select Translation", ["english ", "Arbi"], horizontal=True)
 
     if st.button("Get Surah"):
         try:
@@ -33,66 +33,90 @@ with tab1:
             st.error(f"Error: {e}")
 
 # ------------------------- HADITH -------------------------
-# ------------------------- HADITH -------------------------
 with tab2:
     st.header("📜 Hadith Section")
 
     search_query = st.text_input("🔍 Search Hadith (English)", "")
 
     try:
-        # First try HadithAPI.com
+        # Step 1: Get list of books
         books_url = f"https://hadithapi.com/api/books?apiKey={HADITH_API_KEY}"
-        res_books = requests.get(books_url)
+        res_books = requests.get(books_url, timeout=15)
 
-        if res_books.status_code == 200:
+        if res_books.status_code == 200 and res_books.json().get("books"):
             books_data = res_books.json().get("books", [])
             book_names = [b["bookName"] for b in books_data]
 
             selected_book = st.selectbox("📚 Select Hadith Book", book_names)
 
             if selected_book:
-                # Find book ID
-                book_id = next((b["id"] for b in books_data if b["bookName"] == selected_book), None)
+                # IMPORTANT: HadithAPI needs the book's SLUG (e.g. "sahih-bukhari"),
+                # not its numeric id, to fetch chapters/hadiths.
+                book_slug = next(
+                    (b["bookSlug"] for b in books_data if b["bookName"] == selected_book),
+                    None,
+                )
 
-                if book_id:
-                    chapters_url = f"https://hadithapi.com/api/book/{book_id}/chapters?apiKey={HADITH_API_KEY}"
-                    res_chapters = requests.get(chapters_url)
+                if book_slug:
+                    # Step 2: Get chapters — correct endpoint uses the slug in the path
+                    chapters_url = f"https://hadithapi.com/api/{book_slug}/chapters?apiKey={HADITH_API_KEY}"
+                    res_chapters = requests.get(chapters_url, timeout=15)
 
-                    if res_chapters.status_code == 200:
+                    if res_chapters.status_code == 200 and res_chapters.json().get("chapters"):
                         chapters = res_chapters.json().get("chapters", [])
                         chapter_names = [c["chapterEnglish"] for c in chapters]
                         selected_chapter = st.selectbox("📖 Select Chapter", chapter_names)
 
                         if selected_chapter:
-                            chapter_id = next((c["id"] for c in chapters if c["chapterEnglish"] == selected_chapter), None)
-                            hadiths_url = f"https://hadithapi.com/api/chapter/{chapter_id}/hadiths?apiKey={HADITH_API_KEY}"
-                            res_hadiths = requests.get(hadiths_url)
+                            chapter_number = next(
+                                (c["chapterNumber"] for c in chapters if c["chapterEnglish"] == selected_chapter),
+                                None,
+                            )
+
+                            # Step 3: Get hadiths — correct endpoint is /api/hadiths
+                            # with book slug + chapter number as QUERY PARAMS
+                            hadiths_url = (
+                                f"https://hadithapi.com/api/hadiths?"
+                                f"apiKey={HADITH_API_KEY}&book={book_slug}&chapter={chapter_number}"
+                            )
+                            res_hadiths = requests.get(hadiths_url, timeout=15)
 
                             if res_hadiths.status_code == 200:
-                                hadiths = res_hadiths.json().get("hadiths", [])
+                                hadiths = res_hadiths.json().get("hadiths", {}).get("data", [])
 
                                 # Apply search filter
                                 if search_query:
-                                    hadiths = [h for h in hadiths if search_query.lower() in h["hadithEnglish"].lower()]
+                                    hadiths = [
+                                        h for h in hadiths
+                                        if search_query.lower() in (h.get("hadithEnglish") or "").lower()
+                                    ]
 
-                                # Show results
-                                for h in hadiths[:10]:
-                                    st.write(f"**Hadith {h['hadithNumber']}**")
-                                    st.write(h["hadithEnglish"])
-                                    st.write("---")
+                                if hadiths:
+                                    for h in hadiths[:10]:
+                                        st.write(f"**Hadith {h['hadithNumber']}**")
+                                        st.write(h["hadithEnglish"])
+                                        st.write("---")
+                                else:
+                                    st.info("No hadiths found for this chapter/search term.")
                             else:
-                                st.error("Failed to fetch hadiths.")
+                                st.error(f"Failed to fetch hadiths. (status {res_hadiths.status_code})")
+                    else:
+                        st.error(f"Failed to fetch chapters for {selected_book}. (status {res_chapters.status_code})")
+                else:
+                    st.error("Could not find slug for selected book.")
         else:
             # Fallback simple backup
-            st.warning("HadithAPI not working, using backup source (simplified text only).")
+            st.warning("HadithAPI not working (check API key), using backup source (simplified text only).")
 
             backup_url = "https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/eng-bukhari.json"
-            res = requests.get(backup_url)
+            res = requests.get(backup_url, timeout=15)
 
             if res.status_code == 200:
-                hadiths = res.json()
+                hadiths = res.json().get("hadiths", res.json())
+                if isinstance(hadiths, dict):
+                    hadiths = hadiths.get("hadiths", [])
                 if search_query:
-                    hadiths = [h for h in hadiths if search_query.lower() in h['text'].lower()]
+                    hadiths = [h for h in hadiths if search_query.lower() in h.get("text", "").lower()]
                 else:
                     hadiths = hadiths[:5]
 
@@ -113,7 +137,7 @@ with tab3:
     if st.button("Get Prayer Times"):
         try:
             prayer_url = f"http://api.aladhan.com/v1/timingsByCity?city={city}&country={country}&method=2"
-            res = requests.get(prayer_url)
+            res = requests.get(prayer_url, timeout=15)
 
             if res.status_code == 200:
                 timings = res.json()["data"]["timings"]
